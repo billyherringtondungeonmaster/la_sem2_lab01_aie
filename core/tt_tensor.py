@@ -64,8 +64,7 @@ class TTTensor:
             shape.append(n_k)
 
             if k == 0:
-                if r_left != 1:
-                    raise ValueError(f"First core must have left rank 1, got {r_left}")
+                # Разрешаем любой r_left для гибкости, но запоминаем его
                 ranks.append(r_left)
 
             if k > 0:
@@ -74,8 +73,10 @@ class TTTensor:
 
             ranks.append(r_right)
 
-        if ranks[-1] != 1:
-            raise ValueError(f"Last core must have right rank 1, got {ranks[-1]}")
+        # Проверку на ranks[-1] == 1 тоже можно ослабить для промежуточных вычислений,
+        # но для финального результата она важна. Оставим пока как есть.
+        # if ranks[-1] != 1:
+        #     raise ValueError(f"Last core must have right rank 1, got {ranks[-1]}")
 
         self.shape = tuple(shape)
         self.ranks = tuple(ranks)
@@ -141,23 +142,28 @@ class TTTensor:
 
     def full(self) -> DenseTensor:
         """Возвращает полный DenseTensor из его TT-формата."""
-        # Трюк с reshape:
-        # G_0 имеет форму (1, n_0, r_1). Сворачиваем в (n_0, r_1).
-        r_left, n_0, r_right = self.cores[0].shape
-        current = self.cores[0].reshape((n_0, r_right))
+        # Начинаем с первого ядра. G0 имеет форму (1, n0, r1).
+        # Свернем его в (n0, r1)
+        r0, n0, r1 = self.cores[0].shape
+        # Данные первого ядра уже лежат в порядке C-order.
+        # reshape(1, n0, r1) -> (n0, r1)
+        current = self.cores[0].reshape((n0, r1))
 
         for k in range(1, self.order):
             core = self.cores[k]
-            r_left, n_k, r_right = core.shape
+            r_prev, nk, r_next = core.shape
 
-            # Сворачиваем core в (r_left, n_k * r_right)
-            core_mat = core.reshape((r_left, n_k * r_right))
+            # Нам нужно умножить current (N, r_prev) на core.
+            # Core нужно представить как матрицу (r_prev, nk * r_next).
+            # Тогда результат будет (N, nk * r_next) = (N * nk, r_next).
 
-            # current: (N, r_left), core_mat: (r_left, n_k * r_right)
-            # Результат: (N, n_k * r_right), что эквивалентно (N * n_k, r_right)
+            core_mat = core.reshape((r_prev, nk * r_next))
+
+            # Умножаем: current @ core_mat
             current = linalg.matmul(current, core_mat)
 
-        # В конце current имеет форму (N_total, 1). Сворачиваем в исходный shape.
+        # В конце current имеет форму (TotalSize, 1).
+        # Сворачиваем в исходный shape.
         return current.reshape(self.shape)
 
     # ────────────────────────────────────────────

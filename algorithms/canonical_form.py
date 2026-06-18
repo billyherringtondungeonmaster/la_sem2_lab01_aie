@@ -38,32 +38,49 @@ def left_canonicalize(tt: TTTensor, backend: BackendInterface) -> TTTensor:
 
 
 def right_canonicalize(tt: TTTensor, backend: BackendInterface) -> TTTensor:
-    """Возвращает TTTensor — новый TT-тензор в право-канонической форме."""
+    """Возвращает новый TT-тензор в право-канонической форме."""
     cores = [c.copy() for c in tt.cores]
 
     for k in range(tt.order - 1, 0, -1):
         r_prev, n, r_next = cores[k].shape
 
-        # 1. Разворачиваем ядро в матрицу (r_prev, n * r_next)
+        # Матрица, строки которой должны быть ортонормированы
         mat = backend.reshape(cores[k], (r_prev, n * r_next))
 
-        # 2. Чтобы получить правую ортогональность, делаем QR от транспонированной матрицы
-        # mat^T = Q @ R  =>  mat = R^T @ Q^T
-        # Здесь Q^T будет правоортогональной матрицей
-        Q, R = backend.qr(backend.transpose(mat))
-        Q_right = backend.transpose(Q)
-        R_right = backend.transpose(R)
+        # Транспонирование (сопряжение не нужно, так как данные вещественные)
+        mat_h = backend.transpose(mat)  # shape (n * r_next, r_prev)
+        m_h, n_h = mat_h.shape  # m_h = n * r_next, n_h = r_prev
 
-        # 3. Обновляем текущее ядро
-        cores[k] = backend.reshape(Q_right, (r_prev, n, r_next))
+        if m_h >= n_h:
+            # Можно построить полный ортонормированный базис строк через QR
+            Q_h, R_h = backend.qr(mat_h)  # Q_h: (m_h, n_h), R_h: (n_h, n_h)
+            Q = backend.transpose(Q_h)  # строки Q ортонормированы, shape (r_prev, n * r_next)
+            R = backend.transpose(R_h)  # R: (r_prev, r_prev)
 
-        # 4. Поглощаем R_right в предыдущее ядро
-        r_prev_prev = cores[k - 1].shape[0]
-        n_prev = cores[k - 1].shape[1]
+            cores[k] = backend.reshape(Q, (r_prev, n, r_next))
 
-        mat_prev = backend.reshape(cores[k - 1], (r_prev_prev * n_prev, r_prev))
-        mat_prev = backend.matmul(mat_prev, R_right)
-        cores[k - 1] = backend.reshape(mat_prev, (r_prev_prev, n_prev, r_prev))
+            # Поглощаем R в левое ядро
+            r_prev_prev, n_prev, _ = cores[k - 1].shape
+            mat_prev = backend.reshape(cores[k - 1], (r_prev_prev * n_prev, r_prev))
+            mat_prev = backend.matmul(mat_prev, R)
+            cores[k - 1] = backend.reshape(mat_prev, (r_prev_prev, n_prev, r_prev))
+        else:
+            # n*r_next < r_prev – матрица mat "высокая", mat_h "широкая".
+            # Необходимо понизить ранг связи через SVD.
+            U, S, Vh = backend.svd(mat, full_matrices=False)
+            # U: (r_prev, K), S: (K,), Vh: (K, n*r_next), где K = n*r_next
+
+            new_r_prev = Vh.shape[0]  # K
+            cores[k] = backend.reshape(Vh, (new_r_prev, n, r_next))
+
+            # Поглощаем U @ diag(S) в левое ядро
+            R_factor = _multiply_columns_by_diag(U, S, backend)  # shape (r_prev, new_r_prev)
+
+            r_prev_prev, n_prev, _ = cores[k - 1].shape
+            mat_prev = backend.reshape(cores[k - 1], (r_prev_prev * n_prev, r_prev))
+            mat_prev = backend.matmul(mat_prev, R_factor)
+            # ВАЖНО: ранг по последнему измерению теперь new_r_prev!
+            cores[k - 1] = backend.reshape(mat_prev, (r_prev_prev, n_prev, new_r_prev))
 
     return TTTensor(cores)
 

@@ -92,7 +92,7 @@ class DenseTensor:
         def get_shape(lst):
             shape = []
             curr = lst
-            while isinstance(curr, list):
+            while isinstance(curr, (list, tuple)):
                 shape.append(len(curr))
                 curr = curr[0] if curr else []
             return tuple(shape)
@@ -100,7 +100,7 @@ class DenseTensor:
         def flatten(lst):
             res = []
             for item in lst:
-                if isinstance(item, list):
+                if isinstance(item, (list, tuple)):
                     res.extend(flatten(item))
                 else:
                     res.append(float(item))
