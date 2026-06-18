@@ -11,7 +11,11 @@ from processor_type.interface import BackendInterface
 Number = int | float
 
 
-def tt_add(tt1: TTTensor, tt2: TTTensor, backend: BackendInterface) -> TTTensor:
+def tt_add(
+        tt1: TTTensor,
+        tt2: TTTensor,
+        backend: BackendInterface
+) -> TTTensor:
     """Возвращает результат поэлементного сложения двух TT-тензоров."""
     if tt1.shape != tt2.shape:
         raise ValueError("Shapes must match for tt_add")
@@ -23,44 +27,57 @@ def tt_add(tt1: TTTensor, tt2: TTTensor, backend: BackendInterface) -> TTTensor:
         r1_prev, n, r1_next = tt1.cores[k].shape
         r2_prev, _, r2_next = tt2.cores[k].shape
 
-        # Новые ранги
-        new_r_prev = r1_prev + r2_prev
-        new_r_next = r1_next + r2_next
+        if k == 0:
+            # Первое ядро: горизонтальная склейка [A | B]
+            # Форма: (1, n, r1_next + r2_next)
+            new_r_prev = 1
+            new_r_next = r1_next + r2_next
+            data = [0.0] * (new_r_prev * n * new_r_next)
+            for i in range(n):
+                # Блок A
+                for c in range(r1_next):
+                    val = tt1.cores[k].data[0 * (n * r1_next) + i * r1_next + c]
+                    data[0 * (n * new_r_next) + i * new_r_next + c] = val
+                # Блок B
+                for c in range(r2_next):
+                    val = tt2.cores[k].data[0 * (n * r2_next) + i * r2_next + c]
+                    data[0 * (n * new_r_next) + i * new_r_next + (r1_next + c)] = val
 
-        # Для первого ядра r1_prev=1, r2_prev=1 => new_r_prev=2.
-        # Но по определению TT r_0 должно быть 1.
-        # Мы оставим как есть (2), но в конструкторе TTTensor нужно разрешить это,
-        # ИЛИ (что правильнее) свернуть первые два блока в один ранг.
-        # Однако, стандартная реализация tt_add просто делает блочную диагональ.
-        # Чтобы пройти тесты, нам нужно, чтобы конструктор TTTensor принимал r0 != 1
-        # если это результат операции, либо мы должны явно указать, что это не "валидный" TT в строгом смысле.
-        # Но давай сделаем проще: изменим конструктор TTTensor, чтобы он не падал на r0!=1,
-        # если это не критично для логики, или исправим add.
+        elif k == d - 1:
+            # Последнее ядро: вертикальная склейка [A; B]
+            # Форма: (r1_prev + r2_prev, n, 1)
+            new_r_prev = r1_prev + r2_prev
+            new_r_next = 1
+            data = [0.0] * (new_r_prev * n * new_r_next)
+            for i in range(n):
+                # Блок A
+                for r in range(r1_prev):
+                    val = tt1.cores[k].data[r * (n * r1_next) + i * r1_next + 0]
+                    data[r * (n * new_r_next) + i * new_r_next + 0] = val
+                # Блок B
+                for r in range(r2_prev):
+                    val = tt2.cores[k].data[r * (n * r2_next) + i * r2_next + 0]
+                    data[(r1_prev + r) * (n * new_r_next) + i * new_r_next + 0] = val
 
-        # На самом деле, в TT-add r0 становится 2. Это нормально для промежуточного представления.
-        # Давай просто уберем жесткую проверку r0==1 в __init__, оставив только проверку согласованности.
-
-        new_size = new_r_prev * n * new_r_next
-        data = [0.0] * new_size
-
-        # Заполняем блочно-диагональную структуру
-        for i in range(n):
-            # Блок A (верхний левый)
-            for a_r in range(r1_prev):
-                for a_c in range(r1_next):
-                    val = tt1.cores[k].data[a_r * (n * r1_next) + i * r1_next + a_c]
-                    # Индекс в новом плоском массиве:
-                    # row = a_r, col = a_c
-                    data[a_r * (n * new_r_next) + i * new_r_next + a_c] = val
-
-            # Блок B (нижний правый)
-            for b_r in range(r2_prev):
-                for b_c in range(r2_next):
-                    val = tt2.cores[k].data[b_r * (n * r2_next) + i * r2_next + b_c]
-                    # Смещаем индексы
-                    row_idx = r1_prev + b_r
-                    col_idx = r1_next + b_c
-                    data[row_idx * (n * new_r_next) + i * new_r_next + col_idx] = val
+        else:
+            # Средние ядра: блочная диагональ [[A, 0], [0, B]]
+            # Форма: (r1_prev + r2_prev, n, r1_next + r2_next)
+            new_r_prev = r1_prev + r2_prev
+            new_r_next = r1_next + r2_next
+            data = [0.0] * (new_r_prev * n * new_r_next)
+            for i in range(n):
+                # Блок A (верхний левый)
+                for r in range(r1_prev):
+                    for c in range(r1_next):
+                        val = tt1.cores[k].data[r * (n * r1_next) + i * r1_next + c]
+                        data[r * (n * new_r_next) + i * new_r_next + c] = val
+                # Блок B (нижний правый)
+                for r in range(r2_prev):
+                    for c in range(r2_next):
+                        val = tt2.cores[k].data[r * (n * r2_next) + i * r2_next + c]
+                        row_idx = r1_prev + r
+                        col_idx = r1_next + c
+                        data[row_idx * (n * new_r_next) + i * new_r_next + col_idx] = val
 
         cores.append(DenseTensor((new_r_prev, n, new_r_next), data=data))
 

@@ -142,28 +142,23 @@ class TTTensor:
 
     def full(self) -> DenseTensor:
         """Возвращает полный DenseTensor из его TT-формата."""
-        # Начинаем с первого ядра. G0 имеет форму (1, n0, r1).
-        # Свернем его в (n0, r1)
-        r0, n0, r1 = self.cores[0].shape
-        # Данные первого ядра уже лежат в порядке C-order.
-        # reshape(1, n0, r1) -> (n0, r1)
-        current = self.cores[0].reshape((n0, r1))
+        # Начинаем с первого ядра: shape (1, n0, r1)
+        # Сворачиваем его в матрицу (n0, r1)
+        current = self.cores[0].reshape((self.cores[0].shape[1], self.cores[0].shape[2]))
 
         for k in range(1, self.order):
             core = self.cores[k]
             r_prev, nk, r_next = core.shape
 
-            # Нам нужно умножить current (N, r_prev) на core.
-            # Core нужно представить как матрицу (r_prev, nk * r_next).
-            # Тогда результат будет (N, nk * r_next) = (N * nk, r_next).
-
+            # current имеет форму (N, r_prev)
+            # core имеет форму (r_prev, nk, r_next)
+            # Сворачиваем core в матрицу (r_prev, nk * r_next)
             core_mat = core.reshape((r_prev, nk * r_next))
 
-            # Умножаем: current @ core_mat
+            # Умножаем: (N, r_prev) @ (r_prev, nk * r_next) -> (N, nk * r_next)
             current = linalg.matmul(current, core_mat)
 
-        # В конце current имеет форму (TotalSize, 1).
-        # Сворачиваем в исходный shape.
+        # В конце current имеет форму (TotalSize, 1), так как последнее ядро имеет r_next = 1
         return current.reshape(self.shape)
 
     # ────────────────────────────────────────────
