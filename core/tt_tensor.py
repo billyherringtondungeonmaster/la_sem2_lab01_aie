@@ -141,24 +141,17 @@ class TTTensor:
     # ────────────────────────────────────────────
 
     def full(self) -> DenseTensor:
-        """Возвращает полный DenseTensor из его TT-формата."""
-        # Начинаем с первого ядра: shape (1, n0, r1)
-        # Сворачиваем его в матрицу (n0, r1)
-        current = self.cores[0].reshape((self.cores[0].shape[1], self.cores[0].shape[2]))
+        # Первое ядро (1, n0, r1) → матрица (n0, r1)
+        current = self.cores[0].reshape((self.shape[0], self.cores[0].shape[2]))
 
         for k in range(1, self.order):
             core = self.cores[k]
             r_prev, nk, r_next = core.shape
-
-            # current имеет форму (N, r_prev)
-            # core имеет форму (r_prev, nk, r_next)
-            # Сворачиваем core в матрицу (r_prev, nk * r_next)
+            N = current.shape[0]  # число развёрнутых строк
             core_mat = core.reshape((r_prev, nk * r_next))
+            current = linalg.matmul(current, core_mat)  # (N, r_prev) @ (r_prev, nk*r_next) → (N, nk*r_next)
+            current = current.reshape((N * nk, r_next))  # (N*nk, r_next)
 
-            # Умножаем: (N, r_prev) @ (r_prev, nk * r_next) -> (N, nk * r_next)
-            current = linalg.matmul(current, core_mat)
-
-        # В конце current имеет форму (TotalSize, 1), так как последнее ядро имеет r_next = 1
         return current.reshape(self.shape)
 
     # ────────────────────────────────────────────
