@@ -2,31 +2,41 @@
 
 """
 Тензор в TT-формате (Tensor Train).
-
-TT-тензор порядка d с shape (n_0, n_1, ..., n_{d-1}) хранится как
-список d ядер (cores), где k-е ядро — это 3D DenseTensor с shape:
-    (r_k, n_k, r_{k+1})
-
-Граничные условия: r_0 = r_d = 1.
-
-TT-ранги: (r_0, r_1, ..., r_d) = (1, r_1, ..., r_{d-1}, 1).
 """
 
 from __future__ import annotations
 
+import random as _random
+
 from core.dense_tensor import DenseTensor
 from core.utils import validate_shape, compute_size
+from core import linalg
+
+
+def _get_core_slice(core: DenseTensor, idx: int) -> DenseTensor:
+    """
+    Вспомогательная функция.
+    Извлекает из 3D ядра (r_left, n_k, r_right) матрицу (r_left, r_right)
+    по фиксированному индексу idx второй моды (n_k).
+    """
+    r_left, n_k, r_right = core.shape
+    data = []
+    # В C-order элементы core[a, idx, b] лежат в плоском массиве по адресу:
+    # a * (n_k * r_right) + idx * r_right + b
+    stride_a = n_k * r_right
+    offset_idx = idx * r_right
+
+    for a in range(r_left):
+        base = a * stride_a + offset_idx
+        for b in range(r_right):
+            data.append(core.data[base + b])
+
+    return DenseTensor((r_left, r_right), data=data)
 
 
 class TTTensor:
     """
     Тензор в TT-формате.
-
-    Атрибуты:
-        cores:  список DenseTensor, каждый с shape (r_k, n_k, r_{k+1})
-        order:  порядок тензора d (число мод)
-        shape:  кортеж (n_0, n_1, ..., n_{d-1})
-        ranks:  кортеж TT-рангов (r_0, r_1, ..., r_d), r_0 = r_d = 1
     """
 
     __slots__ = ('cores', 'order', 'shape', 'ranks')
@@ -36,45 +46,94 @@ class TTTensor:
     # ────────────────────────────────────────────
 
     def __init__(self, cores: list[DenseTensor]) -> None:
-        """
-        Создаёт TT-тензор из списка ядер.
+        """Создаёт TT-тензор из списка ядер."""
+        if not cores:
+            raise ValueError("cores list cannot be empty")
 
-        Args:
-            cores: список DenseTensor, каждый с shape (r_k, n_k, r_{k+1})
-        """
-        pass
+        self.cores = cores
+        self.order = len(cores)
 
+        ranks = []
+        shape = []
+
+        for k, core in enumerate(cores):
+            if core.ndim != 3:
+                raise ValueError(f"Core {k} must be 3D, got {core.ndim}D")
+
+            r_left, n_k, r_right = core.shape
+            shape.append(n_k)
+
+            if k == 0:
+                if r_left != 1:
+                    raise ValueError(f"First core must have left rank 1, got {r_left}")
+                ranks.append(r_left)
+
+            if k > 0:
+                if r_left != ranks[-1]:
+                    raise ValueError(f"Rank mismatch between core {k - 1} and core {k}")
+
+            ranks.append(r_right)
+
+        if ranks[-1] != 1:
+            raise ValueError(f"Last core must have right rank 1, got {ranks[-1]}")
+
+        self.shape = tuple(shape)
+        self.ranks = tuple(ranks)
 
     @staticmethod
     def random(shape, ranks, seed=None):
-        """
-        Создаёт случайный TT-тензор с заданными рангами.
+        """Создаёт случайный TT-тензор с заданными рангами."""
+        if seed is not None:
+            _random.seed(seed)
 
-        Args:
-            shape:  кортеж размеров мод (n_0, ..., n_{d-1})
-            ranks:  кортеж TT-рангов (r_0, r_1, ..., r_d)
-                    или список внутренних рангов (r_1, ..., r_{d-1})
-            seed:   seed для воспроизводимости
+        shape = validate_shape(shape)
+        d = len(shape)
 
-        NB: это отладочная функция, она не проверяется тестами
-        """
-        pass
+        # Нормализуем ranks
+        if isinstance(ranks, int):
+            ranks = [1] + [ranks] * (d - 1) + [1]
+        else:
+            ranks = list(ranks)
+            if len(ranks) == d - 1:
+                ranks = [1] + ranks + [1]
+            elif len(ranks) == d + 1:
+                if ranks[0] != 1 or ranks[-1] != 1:
+                    raise ValueError("Boundary ranks must be 1")
+            else:
+                raise ValueError("Invalid ranks length")
+
+        cores = []
+        for k in range(d):
+            r_left = ranks[k]
+            n_k = shape[k]
+            r_right = ranks[k + 1]
+
+            size = r_left * n_k * r_right
+            data = [_random.uniform(-1.0, 1.0) for _ in range(size)]
+            core = DenseTensor((r_left, n_k, r_right), data=data)
+            cores.append(core)
+
+        return TTTensor(cores)
 
     # ────────────────────────────────────────────
     # Доступ к элементам
     # ────────────────────────────────────────────
 
-    def get_element(
-        self,
-        indices: tuple[int, ...] | list[int]
-    ) -> float:
-        """
-        Возвращает элемент TT-тензора по его мультииндексу.
+    def get_element(self, indices: tuple[int, ...] | list[int]) -> float:
+        """Возвращает элемент TT-тензора по его мультииндексу."""
+        if len(indices) != self.order:
+            raise ValueError(f"Expected {self.order} indices, got {len(indices)}")
 
-        Args:
-            indices: кортеж/список длины d
-        """
-        pass
+        # Начинаем с первого ядра: G_0[i_0] имеет форму (1, r_1)
+        res = _get_core_slice(self.cores[0], indices[0])
+
+        # Последовательно перемножаем матрицы-слайсы
+        for k in range(1, self.order):
+            slice_k = _get_core_slice(self.cores[k], indices[k])
+            res = linalg.matmul(res, slice_k)
+
+        # В итоге res имеет форму (1, 1)
+        return res.data[0]
 
     # ────────────────────────────────────────────
     # Восстановление полного тензора
@@ -82,7 +141,24 @@ class TTTensor:
 
     def full(self) -> DenseTensor:
         """Возвращает полный DenseTensor из его TT-формата."""
-        pass
+        # Трюк с reshape:
+        # G_0 имеет форму (1, n_0, r_1). Сворачиваем в (n_0, r_1).
+        r_left, n_0, r_right = self.cores[0].shape
+        current = self.cores[0].reshape((n_0, r_right))
+
+        for k in range(1, self.order):
+            core = self.cores[k]
+            r_left, n_k, r_right = core.shape
+
+            # Сворачиваем core в (r_left, n_k * r_right)
+            core_mat = core.reshape((r_left, n_k * r_right))
+
+            # current: (N, r_left), core_mat: (r_left, n_k * r_right)
+            # Результат: (N, n_k * r_right), что эквивалентно (N * n_k, r_right)
+            current = linalg.matmul(current, core_mat)
+
+        # В конце current имеет форму (N_total, 1). Сворачиваем в исходный shape.
+        return current.reshape(self.shape)
 
     # ────────────────────────────────────────────
     # Информация и отладка
@@ -90,47 +166,32 @@ class TTTensor:
 
     def core_sizes(self) -> list[tuple[int, ...]]:
         """Возвращает размеры всех ядер."""
-        pass
+        return [core.shape for core in self.cores]
 
     def total_storage(self) -> int:
-        """
-        Возвращает общее число элементов во всех ядрах.
-        Это то, сколько памяти реально занимает TT-тензор.
-        """
-        pass
+        """Возвращает общее число элементов во всех ядрах."""
+        return sum(core.size for core in self.cores)
 
     def compression_ratio(self) -> float:
-        """
-        Возвращает отношение числа элементов полного тензора к числу
-        элементов TT-тензора. Показывает, насколько TT-формат компактнее.
-        """
-        pass
+        """Возвращает отношение числа элементов полного тензора к числу элементов TT-тензора."""
+        full_size = compute_size(self.shape)
+        tt_size = self.total_storage()
+        if tt_size == 0:
+            return 0.0
+        return full_size / tt_size
 
     def copy(self) -> TTTensor:
         """Возвращает глубокую копию TT-тензора."""
-        pass
+        return TTTensor([core.copy() for core in self.cores])
 
     def __repr__(self) -> str:
-        """
-        Возвращает строковое представление TT-тензора для отладки.
-
-        Формирует многострочную строку с основной служебной информацией
-        об объекте:
-            - порядок тензора (order),
-            - исходная форма (shape),
-            - TT-ранги (ranks),
-            - размеры TT-ядер (cores),
-            - суммарный объём хранения в элементах.
-
-        NB: это отладочная функция, которая не покрывается тестами
-        """
-        pass
+        """Возвращает строковое представление TT-тензора для отладки."""
+        lines = [
+            f"TTTensor(order={self.order}, shape={self.shape}, ranks={self.ranks})",
+            f"  cores: {self.core_sizes()}",
+            f"  total storage: {self.total_storage()}"
+        ]
+        return "\n".join(lines)
 
     def __str__(self) -> str:
-        """
-        Возвращает строковое представление TT-тензора.
-
-        Делегирует работу методу __repr__, обеспечивая единый формат
-        отображения при вызове.
-        """
         return self.__repr__()

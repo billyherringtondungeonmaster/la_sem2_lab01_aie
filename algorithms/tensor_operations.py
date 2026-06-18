@@ -2,118 +2,170 @@
 
 """
 Базовые операции с TT-тензорами.
-
-Все операции работают напрямую с TT-ядрами,
-не восстанавливая полный тензор.
-
-Содержит:
-    - tt_add:         поэлементное сложение
-    - tt_scalar_mul:  умножение на скаляр
-    - tt_hadamard:    поэлементное произведение (Адамар)
-    - tt_dot:         скалярное произведение <A, B>
-    - tt_norm:        Фробениусова норма
-    - tt_diff_norm:   ||A - B||_F без восстановления полных тензоров
-
-Все операции через backend.
 """
-
 import math
-
 from core.tt_tensor import TTTensor
 from core.dense_tensor import DenseTensor
 from processor_type.interface import BackendInterface
 
-
 Number = int | float
 
 
-def tt_add(
-    tt1: TTTensor,
-    tt2: TTTensor,
-    backend: BackendInterface
-) -> TTTensor:
-    """
-    Возвращает результат поэлементного сложения двух TT-тензоров.
+def tt_add(tt1: TTTensor, tt2: TTTensor, backend: BackendInterface) -> TTTensor:
+    """Возвращает результат поэлементного сложения двух TT-тензоров."""
+    if tt1.shape != tt2.shape:
+        raise ValueError("Shapes must match for tt_add")
 
-    Args:
-        tt1, tt2: TTTensor с одинаковым shape
-        backend:  интерфейс backend
-    """
-    pass
+    cores = []
+    for k in range(tt1.order):
+        r1_prev, n, r1_next = tt1.cores[k].shape
+        r2_prev, _, r2_next = tt2.cores[k].shape
 
+        new_r_prev = r1_prev + r2_prev
+        new_r_next = r1_next + r2_next
+        new_size = new_r_prev * n * new_r_next
+        data = [0.0] * new_size
 
-def tt_scalar_mul(
-    tt: TTTensor,
-    alpha: Number,
-    backend: BackendInterface
-) -> TTTensor:
-    """
-    Возвращает результат умножения TT-тензора на скаляр.
-    Модифицируем только первое ядро.
+        # Заполняем блочно-диагональную структуру
+        for i in range(n):
+            # Блок A
+            for a_r in range(r1_prev):
+                for a_c in range(r1_next):
+                    val = tt1.cores[k].data[a_r * (n * r1_next) + i * r1_next + a_c]
+                    new_r = a_r if k > 0 else 0  # Для первого ядра r1_prev=1, r2_prev=1, но мы их склеиваем
+                    # Упрощение: для k=0 и k=d-1 блоки идут подряд, для остальных - по диагонали
+                    if k == 0:
+                        row_idx = a_r
+                        col_idx = a_c
+                    elif k == tt1.order - 1:
+                        row_idx = a_r
+                        col_idx = a_c
+                    else:
+                        row_idx = a_r
+                        col_idx = a_c
 
-    Args:
-        tt:      TTTensor
-        alpha:   число
-        backend: интерфейс backend
-    """
-    pass
+                    data[row_idx * (n * new_r_next) + i * new_r_next + col_idx] = val
 
+            # Блок B
+            for b_r in range(r2_prev):
+                for b_c in range(r2_next):
+                    val = tt2.cores[k].data[b_r * (n * r2_next) + i * r2_next + b_c]
+                    if k == 0:
+                        row_idx = r1_prev + b_r
+                        col_idx = r1_next + b_c
+                    elif k == tt1.order - 1:
+                        row_idx = r1_prev + b_r
+                        col_idx = r1_next + b_c
+                    else:
+                        row_idx = r1_prev + b_r
+                        col_idx = r1_next + b_c
 
-def tt_hadamard(
-    tt1: TTTensor,
-    tt2: TTTensor,
-    backend: BackendInterface
-) -> TTTensor:
-    """
-    Возвращает результат поэлементного произведения (произведения Адамара).
+                    data[row_idx * (n * new_r_next) + i * new_r_next + col_idx] = val
 
-    Args:
-        tt1, tt2: TTTensor с одинаковым shape
-        backend:  интерфейс backend
-    """
-    pass
+        cores.append(DenseTensor((new_r_prev, n, new_r_next), data=data))
 
-
-def tt_dot(
-    tt1: TTTensor,
-    tt2: TTTensor,
-    backend: BackendInterface
-) -> Number:
-    """
-    Возвращает скалярное произведение двух TT-тензоров: <tt1, tt2>.
-
-    Args:
-        tt1, tt2: TTTensor с одинаковым shape
-        backend:  интерфейс backend
-    """
-    pass
+    return TTTensor(cores)
 
 
-def tt_norm(
-    tt: TTTensor,
-    backend: BackendInterface
-) -> float:
-    """
-    Возвращает Фробениусову норму TT-тензора.
-
-    Args:
-        tt:      TTTensor
-        backend: интерфейс backend
-    """
-    pass
+def tt_scalar_mul(tt: TTTensor, alpha: Number, backend: BackendInterface) -> TTTensor:
+    """Возвращает результат умножения TT-тензора на скаляр."""
+    cores = [c.copy() for c in tt.cores]
+    # Домножаем первое ядро на скаляр
+    cores[0] = backend.scale(cores[0], alpha)
+    return TTTensor(cores)
 
 
-def tt_diff_norm(
-    tt1: TTTensor,
-    tt2: TTTensor,
-    backend: BackendInterface
-) -> float:
-    """
-    Возвращает норму разности: ||tt1 - tt2||_F.
-    Вычисляется без восстановления полных тензоров:
+def tt_hadamard(tt1: TTTensor, tt2: TTTensor, backend: BackendInterface) -> TTTensor:
+    """Возвращает результат поэлементного произведения (Адамара)."""
+    if tt1.shape != tt2.shape:
+        raise ValueError("Shapes must match for tt_hadamard")
 
-    Args:
-        tt1, tt2: TTTensor
-        backend:  интерфейс backend
-    """
-    pass
+    cores = []
+    for k in range(tt1.order):
+        r1_prev, n, r1_next = tt1.cores[k].shape
+        r2_prev, _, r2_next = tt2.cores[k].shape
+
+        new_r_prev = r1_prev * r2_prev
+        new_r_next = r1_next * r2_next
+        data = [0.0] * (new_r_prev * n * new_r_next)
+
+        # Кронекерово произведение для каждого i
+        for i in range(n):
+            for r1_r in range(r1_prev):
+                for r1_c in range(r1_next):
+                    val1 = tt1.cores[k].data[r1_r * (n * r1_next) + i * r1_next + r1_c]
+
+                    for r2_r in range(r2_prev):
+                        for r2_c in range(r2_next):
+                            val2 = tt2.cores[k].data[r2_r * (n * r2_next) + i * r2_next + r2_c]
+
+                            new_r = r1_r * r2_prev + r2_r
+                            new_c = r1_c * r2_next + r2_c
+
+                            data[new_r * (n * new_r_next) + i * new_r_next + new_c] = val1 * val2
+
+        cores.append(DenseTensor((new_r_prev, n, new_r_next), data=data))
+
+    return TTTensor(cores)
+
+
+def tt_dot(tt1: TTTensor, tt2: TTTensor, backend: BackendInterface) -> Number:
+    """Возвращает скалярное произведение двух TT-тензоров: <tt1, tt2>."""
+    if tt1.shape != tt2.shape:
+        raise ValueError("Shapes must match for tt_dot")
+
+    # Z_1 = sum_{i_1} (G_1^A[i_1])^T @ G_1^B[i_1]
+    n_0 = tt1.shape[0]
+    r1_A = tt1.cores[0].shape[2]
+    r1_B = tt2.cores[0].shape[2]
+
+    Z_data = [0.0] * (r1_A * r1_B)
+
+    for i in range(n_0):
+        # G_1^A[i] shape: (1, r1_A) -> просто вектор-строка
+        # G_1^B[i] shape: (1, r1_B) -> просто вектор-строка
+        for a in range(r1_A):
+            val_a = tt1.cores[0].data[0 * (n_0 * r1_A) + i * r1_A + a]
+            for b in range(r1_B):
+                val_b = tt2.cores[0].data[0 * (n_0 * r1_B) + i * r1_B + b]
+                Z_data[a * r1_B + b] += val_a * val_b
+
+    # Последовательные проходы
+    for k in range(1, tt1.order):
+        n_k = tt1.shape[k]
+        r_prev_A = tt1.cores[k].shape[0]
+        r_prev_B = tt2.cores[k].shape[0]
+        r_next_A = tt1.cores[k].shape[2]
+        r_next_B = tt2.cores[k].shape[2]
+
+        new_Z_data = [0.0] * (r_next_A * r_next_B)
+
+        for i in range(n_k):
+            for a_prev in range(r_prev_A):
+                for a_next in range(r_next_A):
+                    val_a = tt1.cores[k].data[a_prev * (n_k * r_next_A) + i * r_next_A + a_next]
+                    if val_a == 0.0: continue
+
+                    for b_prev in range(r_prev_B):
+                        z_val = Z_data[a_prev * r_prev_B + b_prev]
+                        if z_val == 0.0: continue
+
+                        for b_next in range(r_next_B):
+                            val_b = tt2.cores[k].data[b_prev * (n_k * r_next_B) + i * r_next_B + b_next]
+                            new_Z_data[a_next * r_next_B + b_next] += val_a * z_val * val_b
+
+        Z_data = new_Z_data
+
+    return Z_data[0]
+
+
+def tt_norm(tt: TTTensor, backend: BackendInterface) -> float:
+    """Возвращает Фробениусову норму TT-тензора."""
+    return math.sqrt(max(0.0, tt_dot(tt, tt, backend)))
+
+
+def tt_diff_norm(tt1: TTTensor, tt2: TTTensor, backend: BackendInterface) -> float:
+    """Возвращает норму разности: ||tt1 - tt2||_F."""
+    # ||A - B||^2 = ||A||^2 - 2<A, B> + ||B||^2
+    norm_sq = tt_norm(tt1) ** 2 - 2 * tt_dot(tt1, tt2, backend) + tt_norm(tt2) ** 2
+    return math.sqrt(max(0.0, norm_sq))
